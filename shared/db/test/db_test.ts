@@ -395,6 +395,129 @@ describe("KanbanDB", () => {
       const updatedTask = kanbanDb.updateTask("nonexistent-task-id", "New Content");
       expect(updatedTask).toBeUndefined();
     });
+
+    it("should update a task's title and content", () => {
+      const { boardId } = kanbanDb.createBoard("Test Board", "Test Goal", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+      ], 0);
+      const [column] = kanbanDb.getColumnsForBoard(boardId);
+      const task = kanbanDb.addTaskToColumn(
+        column.id,
+        "Original Title",
+        "Original Content"
+      );
+
+      const updatedTask = kanbanDb.updateTask(task.id, {
+        title: "Updated Title",
+        content: "Updated Content",
+      });
+
+      expect(updatedTask?.title).toBe("Updated Title");
+      expect(updatedTask?.content).toBe("Updated Content");
+      const retrievedTask = kanbanDb.getTaskById(task.id);
+      expect(retrievedTask?.title).toBe("Updated Title");
+      expect(retrievedTask?.content).toBe("Updated Content");
+    });
+  });
+
+  describe("updateBoard", () => {
+    it("should update a board's name, goal, and landing column", () => {
+      const { boardId } = kanbanDb.createBoard("Test Board", "Test Goal", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+        { name: "Done", position: 1, wipLimit: 0, isDoneColumn: true },
+      ], 0);
+      const columns = kanbanDb.getColumnsForBoard(boardId);
+
+      const updatedBoard = kanbanDb.updateBoard(boardId, {
+        name: "Updated Board",
+        goal: "Updated Goal",
+        landingColumnId: columns[1].id,
+      });
+
+      expect(updatedBoard?.name).toBe("Updated Board");
+      expect(updatedBoard?.goal).toBe("Updated Goal");
+      expect(updatedBoard?.landing_column_id).toBe(columns[1].id);
+      const retrievedBoard = kanbanDb.getBoardById(boardId);
+      expect(retrievedBoard?.name).toBe("Updated Board");
+      expect(retrievedBoard?.goal).toBe("Updated Goal");
+      expect(retrievedBoard?.landing_column_id).toBe(columns[1].id);
+    });
+
+    it("should return undefined if board does not exist", () => {
+      const updatedBoard = kanbanDb.updateBoard("nonexistent-board-id", {
+        name: "Updated Board",
+      });
+      expect(updatedBoard).toBeUndefined();
+    });
+  });
+
+  describe("column CRUD", () => {
+    it("should create, update, and delete a column", () => {
+      const { boardId } = kanbanDb.createBoard("Test Board", "Test Goal", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+        { name: "Done", position: 1, wipLimit: 0, isDoneColumn: true },
+      ], 0);
+
+      const createdColumn = kanbanDb.createColumn(boardId, "In Progress", {
+        position: 1,
+        wipLimit: 2,
+        isLanding: true,
+      });
+
+      expect(createdColumn.name).toBe("In Progress");
+      expect(createdColumn.position).toBe(1);
+      expect(createdColumn.wip_limit).toBe(2);
+      expect(kanbanDb.getBoardById(boardId)?.landing_column_id).toBe(
+        createdColumn.id
+      );
+
+      let columns = kanbanDb.getColumnsForBoard(boardId);
+      expect(columns.map((column) => column.name)).toEqual([
+        "To Do",
+        "In Progress",
+        "Done",
+      ]);
+      expect(columns.map((column) => column.position)).toEqual([0, 1, 2]);
+
+      const updatedColumn = kanbanDb.updateColumn(createdColumn.id, {
+        name: "Doing",
+        position: 2,
+        wipLimit: 3,
+        isDoneColumn: true,
+      });
+
+      expect(updatedColumn?.name).toBe("Doing");
+      expect(updatedColumn?.position).toBe(2);
+      expect(updatedColumn?.wip_limit).toBe(3);
+      expect(updatedColumn?.is_done_column).toBe(1);
+
+      columns = kanbanDb.getColumnsForBoard(boardId);
+      expect(columns.map((column) => column.name)).toEqual([
+        "To Do",
+        "Done",
+        "Doing",
+      ]);
+      expect(columns.map((column) => column.position)).toEqual([0, 1, 2]);
+
+      const task = kanbanDb.addTaskToColumn(createdColumn.id, "Task", "Content");
+      const changes = kanbanDb.deleteColumn(createdColumn.id);
+
+      expect(changes).toBe(1);
+      expect(kanbanDb.getColumnById(createdColumn.id)).toBeUndefined();
+      expect(kanbanDb.getTaskById(task.id)).toBeUndefined();
+      expect(kanbanDb.getBoardById(boardId)?.landing_column_id).toBeNull();
+      expect(kanbanDb.getColumnsForBoard(boardId).map((column) => column.position)).toEqual([
+        0,
+        1,
+      ]);
+    });
+
+    it("should return undefined or zero changes for missing columns", () => {
+      expect(
+        kanbanDb.updateColumn("nonexistent-column-id", { name: "Updated" })
+      ).toBeUndefined();
+      expect(kanbanDb.deleteColumn("nonexistent-column-id")).toBe(0);
+    });
   });
 
   describe("deleteBoard", () => {

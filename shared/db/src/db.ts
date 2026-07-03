@@ -168,6 +168,151 @@ export class KanbanDB {
     return findColumnStmt.get(columnId);
   }
 
+  public createColumn(
+    boardId: string,
+    name: string,
+    options: {
+      position?: number;
+      wipLimit?: number;
+      isDoneColumn?: boolean;
+      isLanding?: boolean;
+    } = {}
+  ): Column {
+    const board = this.getBoardById(boardId);
+    if (!board) {
+      throw new Error(`Board with ID ${boardId} not found`);
+    }
+
+    const columns = this.getColumnsForBoard(boardId);
+    const position = Math.max(
+      0,
+      Math.min(options.position ?? columns.length, columns.length)
+    );
+    const id = this.generateUUID();
+    const now = new Date().toISOString();
+    const wipLimit = options.wipLimit ?? 0;
+    const isDoneColumn = options.isDoneColumn ? 1 : 0;
+
+    const transaction = this.db.transaction(() => {
+      this.db.prepare<[string, number]>(`
+        UPDATE columns SET position = position + 1 WHERE board_id = ? AND position >= ?
+      `).run(boardId, position);
+
+      this.db.prepare<[string, string, string, number, number, number]>(`
+        INSERT INTO columns (id, board_id, name, position, wip_limit, is_done_column)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(id, boardId, name, position, wipLimit, isDoneColumn);
+
+      this.db.prepare<[string, string]>(`
+        UPDATE boards SET updated_at = ? WHERE id = ?
+      `).run(now, boardId);
+
+      if (options.isLanding) {
+        this.db.prepare<[string, string, string]>(`
+          UPDATE boards SET landing_column_id = ?, updated_at = ? WHERE id = ?
+        `).run(id, now, boardId);
+      }
+    });
+
+    transaction();
+    return {
+      id,
+      board_id: boardId,
+      name,
+      position,
+      wip_limit: wipLimit,
+      is_done_column: isDoneColumn,
+    };
+  }
+
+  public updateColumn(
+    columnId: string,
+    updates: {
+      name?: string;
+      position?: number;
+      wipLimit?: number;
+      isDoneColumn?: boolean;
+      isLanding?: boolean;
+    }
+  ): Column | undefined {
+    const column = this.getColumnById(columnId);
+    if (!column) return undefined;
+
+    const columns = this.getColumnsForBoard(column.board_id);
+    const nextPosition =
+      updates.position === undefined
+        ? column.position
+        : Math.max(0, Math.min(updates.position, columns.length - 1));
+    const name = updates.name ?? column.name;
+    const wipLimit = updates.wipLimit ?? column.wip_limit;
+    const isDoneColumn =
+      updates.isDoneColumn === undefined
+        ? column.is_done_column
+        : updates.isDoneColumn ? 1 : 0;
+    const now = new Date().toISOString();
+
+    const transaction = this.db.transaction(() => {
+      if (nextPosition !== column.position) {
+        const reordered = columns.filter((col) => col.id !== columnId);
+        reordered.splice(nextPosition, 0, { ...column, position: nextPosition });
+        const positionStmt = this.db.prepare<[number, string]>(
+          `UPDATE columns SET position = ? WHERE id = ?`
+        );
+        reordered.forEach((col, index) => positionStmt.run(index, col.id));
+      }
+
+      this.db.prepare<[string, number, number, string]>(`
+        UPDATE columns
+        SET name = ?, wip_limit = ?, is_done_column = ?
+        WHERE id = ?
+      `).run(name, wipLimit, isDoneColumn, columnId);
+
+      this.db.prepare<[string, string]>(`
+        UPDATE boards SET updated_at = ? WHERE id = ?
+      `).run(now, column.board_id);
+
+      if (updates.isLanding !== undefined) {
+        this.db.prepare<[string | null, string, string]>(`
+          UPDATE boards SET landing_column_id = ?, updated_at = ? WHERE id = ?
+        `).run(updates.isLanding ? columnId : null, now, column.board_id);
+      }
+    });
+
+    transaction();
+    return this.getColumnById(columnId);
+  }
+
+  public deleteColumn(columnId: string): number {
+    const column = this.getColumnById(columnId);
+    if (!column) return 0;
+
+    const now = new Date().toISOString();
+    const transaction = this.db.transaction(() => {
+      this.db.prepare<[string]>(`DELETE FROM tasks WHERE column_id = ?`).run(columnId);
+      const result = this.db.prepare<[string]>(`DELETE FROM columns WHERE id = ?`).run(columnId);
+
+      const board = this.getBoardById(column.board_id);
+      if (board?.landing_column_id === columnId) {
+        this.db.prepare<[null, string, string]>(`
+          UPDATE boards SET landing_column_id = ?, updated_at = ? WHERE id = ?
+        `).run(null, now, column.board_id);
+      } else {
+        this.db.prepare<[string, string]>(`
+          UPDATE boards SET updated_at = ? WHERE id = ?
+        `).run(now, column.board_id);
+      }
+
+      const remaining = this.getColumnsForBoard(column.board_id);
+      const positionStmt = this.db.prepare<[number, string]>(
+        `UPDATE columns SET position = ? WHERE id = ?`
+      );
+      remaining.forEach((col, index) => positionStmt.run(index, col.id));
+      return result;
+    });
+
+    return transaction().changes;
+  }
+
   public getTaskById(taskId: string): Task | undefined {
     const findTaskStmt = this.db.prepare<[string], Task>(`
       SELECT id, column_id, title, content, position, created_at, updated_at, update_reason
@@ -369,26 +514,78 @@ export class KanbanDB {
     return findBoardsStmt.all();
   }
 
-  public updateTask(taskId: string, content: string): Task | undefined {
+  public updateBoard(
+    boardId: string,
+    updates: { name?: string; goal?: string; landingColumnId?: string | null }
+  ): Board | undefined {
+    const board = this.getBoardById(boardId);
+    if (!board) {
+      return undefined;
+    }
+
+    if (updates.landingColumnId) {
+      const landingColumn = this.getColumnById(updates.landingColumnId);
+      if (!landingColumn || landingColumn.board_id !== boardId) {
+        throw new Error(
+          `Landing column with ID ${updates.landingColumnId} not found on board ${boardId}`
+        );
+      }
+    }
+
+    const name = updates.name ?? board.name;
+    const goal = updates.goal ?? board.goal;
+    const landingColumnId =
+      updates.landingColumnId === undefined
+        ? board.landing_column_id
+        : updates.landingColumnId;
+    const now = new Date().toISOString();
+
+    const updateBoardStmt = this.db.prepare<
+      [string, string, string | null, string, string]
+    >(`
+      UPDATE boards
+      SET name = ?, goal = ?, landing_column_id = ?, updated_at = ?
+      WHERE id = ?
+    `);
+
+    updateBoardStmt.run(name, goal, landingColumnId, now, boardId);
+    return {
+      ...board,
+      name,
+      goal,
+      landing_column_id: landingColumnId,
+      updated_at: now,
+    };
+  }
+
+  public updateTask(
+    taskId: string,
+    updates: string | { title?: string; content?: string }
+  ): Task | undefined {
     // Get the task
     const task = this.getTaskById(taskId);
     if (!task) {
       return undefined;
     }
 
+    const normalizedUpdates =
+      typeof updates === "string" ? { content: updates } : updates;
+    const title = normalizedUpdates.title ?? task.title;
+    const content = normalizedUpdates.content ?? task.content;
     const now = new Date().toISOString();
 
-    const updateTaskStmt = this.db.prepare<[string, string, string]>(`
+    const updateTaskStmt = this.db.prepare<[string, string, string, string]>(`
       UPDATE tasks
-      SET content = ?, updated_at = ?
+      SET title = ?, content = ?, updated_at = ?
       WHERE id = ?
     `);
 
-    updateTaskStmt.run(content, now, taskId);
+    updateTaskStmt.run(title, content, now, taskId);
 
     // Return the updated task
     return {
       ...task,
+      title,
       content,
       updated_at: now
     };

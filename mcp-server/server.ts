@@ -62,6 +62,332 @@ export function createMcpServer(kanbanDB: KanbanDB): McpServer {
 );
 
   tool(
+    "update-kanban-board",
+    "Update a kanban board's name, goal, or landing list.",
+    {
+      boardId: z.string(),
+      name: z.string().optional(),
+      goal: z.string().optional(),
+      landingColumnId: z.string().nullable().optional(),
+    },
+    async ({
+      boardId,
+      name,
+      goal,
+      landingColumnId,
+    }: {
+      boardId: string;
+      name?: string;
+      goal?: string;
+      landingColumnId?: string | null;
+    }) => {
+      try {
+        const board = kanbanDB.updateBoard(boardId, {
+          name,
+          goal,
+          landingColumnId,
+        });
+
+        if (!board) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Error: Could not find board with ID: ${boardId}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Updated board "${board.name}" (ID: ${board.id}).`,
+            },
+          ],
+          boardInfo: board,
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: ${err instanceof Error ? err.message : "Could not update board"}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  tool(
+    "delete-kanban-board",
+    "Delete a kanban board, including all lists and tasks on it.",
+    { boardId: z.string() },
+    async ({ boardId }: { boardId: string }) => {
+      const changes = kanbanDB.deleteBoard(boardId);
+
+      if (!changes) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not delete board with ID: ${boardId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Deleted board with ID: ${boardId}`,
+          },
+        ],
+      };
+    }
+  );
+
+  tool(
+    "create-board-list",
+    "Create a list/column on a kanban board.",
+    {
+      boardId: z.string(),
+      name: z.string(),
+      position: z.number().int().min(0).optional(),
+      wipLimit: z.number().int().min(0).optional(),
+      isDoneColumn: z.boolean().optional(),
+      isLanding: z.boolean().optional(),
+    },
+    async ({
+      boardId,
+      name,
+      position,
+      wipLimit,
+      isDoneColumn,
+      isLanding,
+    }: {
+      boardId: string;
+      name: string;
+      position?: number;
+      wipLimit?: number;
+      isDoneColumn?: boolean;
+      isLanding?: boolean;
+    }) => {
+      try {
+        const column = kanbanDB.createColumn(boardId, name, {
+          position,
+          wipLimit,
+          isDoneColumn,
+          isLanding,
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Created list "${column.name}" with ID: ${column.id}`,
+            },
+          ],
+          listInfo: column,
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: ${err instanceof Error ? err.message : "Could not create list"}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  tool(
+    "list-board-lists",
+    "List all lists/columns for a kanban board.",
+    { boardId: z.string() },
+    async ({ boardId }: { boardId: string }) => {
+      const board = kanbanDB.getBoardById(boardId);
+      if (!board) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not find board with ID: ${boardId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const columns = kanbanDB.getColumnsForBoard(boardId);
+      const listString = columns
+        .map(
+          (column) =>
+            `- ${column.name} (ID: ${column.id}, Position: ${column.position}, WIP: ${
+              column.wip_limit > 0 ? column.wip_limit : "unlimited"
+            }${column.id === board.landing_column_id ? ", landing" : ""}${
+              column.is_done_column ? ", done" : ""
+            })`
+        )
+        .join("\n");
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: columns.length
+              ? `Retrieved ${columns.length} lists for board "${board.name}":\n\n${listString}`
+              : `Board "${board.name}" has no lists.`,
+          },
+        ],
+      };
+    }
+  );
+
+  tool(
+    "get-board-list-info",
+    "Get details for a list/column, including task summaries.",
+    { columnId: z.string() },
+    async ({ columnId }: { columnId: string }) => {
+      const column = kanbanDB.getColumnById(columnId);
+      if (!column) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not find list with ID: ${columnId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const board = kanbanDB.getBoardById(column.board_id);
+      const tasks = kanbanDB.getTasksForColumn(columnId);
+      const taskString = tasks
+        .map((task) => `- ${task.title} (ID: ${task.id}, Position: ${task.position})`)
+        .join("\n");
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `List "${column.name}" (ID: ${column.id}) on board "${
+              board?.name ?? column.board_id
+            }": position ${column.position}, WIP ${
+              column.wip_limit > 0 ? column.wip_limit : "unlimited"
+            }${board?.landing_column_id === column.id ? ", landing list" : ""}${
+              column.is_done_column ? ", done list" : ""
+            }.\n\nTasks:\n\n${taskString || "No tasks."}`,
+          },
+        ],
+        listInfo: {
+          ...column,
+          isLanding: board?.landing_column_id === column.id,
+          tasks,
+        },
+      };
+    }
+  );
+
+  tool(
+    "update-board-list",
+    "Update a list/column name, position, WIP limit, done-list flag, or landing-list flag.",
+    {
+      columnId: z.string(),
+      name: z.string().optional(),
+      position: z.number().int().min(0).optional(),
+      wipLimit: z.number().int().min(0).optional(),
+      isDoneColumn: z.boolean().optional(),
+      isLanding: z.boolean().optional(),
+    },
+    async ({
+      columnId,
+      name,
+      position,
+      wipLimit,
+      isDoneColumn,
+      isLanding,
+    }: {
+      columnId: string;
+      name?: string;
+      position?: number;
+      wipLimit?: number;
+      isDoneColumn?: boolean;
+      isLanding?: boolean;
+    }) => {
+      const column = kanbanDB.updateColumn(columnId, {
+        name,
+        position,
+        wipLimit,
+        isDoneColumn,
+        isLanding,
+      });
+
+      if (!column) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not find list with ID: ${columnId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Updated list "${column.name}" (ID: ${column.id}).`,
+          },
+        ],
+        listInfo: column,
+      };
+    }
+  );
+
+  tool(
+    "delete-board-list",
+    "Delete a list/column and all tasks in it.",
+    { columnId: z.string() },
+    async ({ columnId }: { columnId: string }) => {
+      const changes = kanbanDB.deleteColumn(columnId);
+
+      if (!changes) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not delete list with ID: ${columnId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Deleted list with ID: ${columnId}`,
+          },
+        ],
+      };
+    }
+  );
+
+  tool(
     "add-task-to-board",
   "Add a new task to the landing column (to-do) of a kanban board. Provide a title and content for the task. The content is a markdown string that should include a short description of what needs to be done, why it needs to be done, as well as acceptance criteria.",
   {
@@ -158,6 +484,86 @@ export function createMcpServer(kanbanDB: KanbanDB): McpServer {
     };
   }
 );
+
+  tool(
+    "add-task-to-list",
+    "Add a new task directly to a specific board list/column. Provide a title and markdown content for the task.",
+    {
+      columnId: z.string(),
+      title: z.string(),
+      content: z.string(),
+    },
+    async ({
+      columnId,
+      title,
+      content,
+    }: {
+      columnId: string;
+      title: string;
+      content: string;
+    }) => {
+      const column = kanbanDB.getColumnById(columnId);
+
+      if (!column) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Could not find list with ID: ${columnId}`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      try {
+        const task = kanbanDB.addTaskToColumn(columnId, title, content);
+        const board = kanbanDB.getBoardById(column.board_id);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Added task "${title}" to list "${column.name}" on board "${
+                board?.name ?? column.board_id
+              }".`,
+            },
+          ],
+          taskInfo: {
+            id: task.id,
+            columnId,
+            title,
+            content,
+            position: task.position,
+            createdAt: task.created_at,
+            updatedAt: task.updated_at,
+          },
+        };
+      } catch (error) {
+        if (error instanceof ColumnCapacityFullError) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Error: ${error.message}. Complete or move tasks in this list first.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error occurred while adding the task`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+  );
 
   tool(
     "move-task",
@@ -265,12 +671,21 @@ export function createMcpServer(kanbanDB: KanbanDB): McpServer {
 
   tool(
     "update-task",
-    "Update the markdown content of an existing task. Use get-task-info first to retrieve the current content, then call this to save changes.",
+    "Update an existing task's title and/or markdown content. Use get-task-info first to retrieve the current task.",
     {
       taskId: z.string(),
-      content: z.string(),
+      title: z.string().optional(),
+      content: z.string().optional(),
     },
-    async ({ taskId, content }: { taskId: string; content: string }) => {
+    async ({
+      taskId,
+      title,
+      content,
+    }: {
+      taskId: string;
+      title?: string;
+      content?: string;
+    }) => {
       const task = kanbanDB.getTaskById(taskId);
 
       if (!task) {
@@ -285,7 +700,19 @@ export function createMcpServer(kanbanDB: KanbanDB): McpServer {
         };
       }
 
-      const updatedTask = kanbanDB.updateTask(taskId, content);
+      if (title === undefined && content === undefined) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Error: Provide title, content, or both to update task ${taskId}.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const updatedTask = kanbanDB.updateTask(taskId, { title, content });
 
       if (!updatedTask) {
         return {
